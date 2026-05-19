@@ -1,10 +1,10 @@
 // work, tapi bukan dari kode original paper
 
-#include <Wire.h>
 #include "MAX30105.h"
 #include "heartRate.h"
-#include "../Model/model.h"
-
+#include <Wire.h>
+#include <StressPredictor.h>   // Use this to use the model from library
+// #include "../Model/model.h"    // Use this to include the model code directly (bisa diedit untuk debug)
 
 MAX30105 particleSensor;
 
@@ -23,32 +23,42 @@ bool isCalibrating = true;
 float restingBPM = -1.0;
 
 // Stress Predictor
-Eloquent::ML::Port::StressPredictorRF stressModel;
+StressPredictor stressModel;
+// Eloquent::ML::Port::StressPredictorRF stressModel;
 
 void setup() {
   Serial.begin(115200);
-  while (!Serial);
+  while (!Serial)
+    ;
 
   Serial.println("=== HRV + Prediksi Stres ===");
   Serial.println("Inisialisasi sensor MAX30102...");
 
+  // Fix #4: pin I2C eksplisit untuk ESP32 (SDA=21, SCL=22)
+  Wire.begin(21, 22);
+  Wire.setClock(400000);
+
   if (!particleSensor.begin(Wire, I2C_SPEED_FAST)) {
     Serial.println("Sensor tidak ditemukan!");
-    while (1);
+    while (1)
+      ;
   }
 
-  particleSensor.setup();  
-  particleSensor.setPulseAmplitudeRed(0x0A);
-  particleSensor.setPulseAmplitudeGreen(0);
+  // Fix #3: konfigurasi sensor eksplisit untuk sinyal yang lebih bersih
+  // brightness=60(~11.8mA), avg=4, Red+IR, 400sps, pulseWidth=411us, adc=4096
+  particleSensor.setup(60, 4, 2, 400, 411, 4096);
+  particleSensor.setPulseAmplitudeGreen(0);  // Matikan LED hijau
 
   Serial.println("Sensor siap.");
 }
 
 float computeSDNN(float *rr, int n) {
-  if (n < 2) return 0;
+  if (n < 2)
+    return 0;
 
   float mean = 0;
-  for (int i = 0; i < n; i++) mean += rr[i];
+  for (int i = 0; i < n; i++)
+    mean += rr[i];
   mean /= n;
 
   float sumSq = 0;
@@ -61,7 +71,8 @@ float computeSDNN(float *rr, int n) {
 }
 
 float computeRMSSD(float *rr, int n) {
-  if (n < 2) return 0;
+  if (n < 2)
+    return 0;
 
   float sumSq = 0;
   int count = 0;
@@ -81,6 +92,7 @@ void loop() {
   if (irValue < 50000) {
     Serial.println("Tempelkan jari...");
     rrCount = 0;
+    lastBeat = 0;          // Fix #1: reset agar RR pertama tidak dihitung dari timestamp lama
     lastBPM = -1.0;
     calibrationBpmSum = 0;
     calibrationBpmCount = 0;
@@ -94,23 +106,25 @@ void loop() {
     unsigned long now = millis();
     unsigned long rr = now - lastBeat;
     lastBeat = now;
-    
+
     float bpm = 60000.0 / rr;
-    
+
     if (bpm < 35 || bpm > 220) {
-      Serial.println("BPM tidak masuk akal, diabaikan.");
+      Serial.print("BPM ");
+      Serial.print(bpm);
+      Serial.println(", tidak masuk akal, diabaikan.");
       return;
     }
-    
+
     if (isCalibrating) {
       calibrationBpmSum += bpm;
       calibrationBpmCount++;
-      
+
       Serial.print("Kalibrasi BPM: ");
       Serial.print(calibrationBpmCount);
       Serial.print("/");
       Serial.println(CALIBRATION_BEATS);
-      
+
       if (calibrationBpmCount < CALIBRATION_BEATS) {
         return;
       }
@@ -123,10 +137,12 @@ void loop() {
       Serial.println(restingBPM, 1);
       return;
     }
-    
+
     // Check if BPM is too different from last reading (outlier detection)
     if (lastBPM >= 0 && abs(bpm - lastBPM) > BPM_THRESHOLD) {
-      Serial.println("BPM melompat terlalu jauh, diabaikan.");
+      Serial.print("BPM ");
+      Serial.print(bpm);
+      Serial.println(", melompat terlalu jauh, diabaikan.");
       return;
     }
 
@@ -140,8 +156,13 @@ void loop() {
     Serial.print(bpm);
 
     if (rrCount >= RR_SIZE) {
-      float sdnn  = computeSDNN(rrList, RR_SIZE);
+      float sdnn = computeSDNN(rrList, RR_SIZE);
       float rmssd = computeRMSSD(rrList, RR_SIZE);
+
+      // Fix #2: hitung mean BPM dari window RR, bukan BPM instan beat terakhir
+      float sumRR = 0;
+      for (int i = 0; i < RR_SIZE; i++) sumRR += rrList[i];
+      float meanBPM = 60000.0 / (sumRR / RR_SIZE);
 
       Serial.print(" | SDNN: ");
       Serial.print(sdnn, 2);
@@ -149,12 +170,15 @@ void loop() {
       Serial.print(" | RMSSD: ");
       Serial.print(rmssd, 2);
 
-      float features[3] = {rmssd, sdnn, bpm};
-      int stress = stressModel.predict(features);
+      int stress = stressModel.predict(rmssd, sdnn, meanBPM);
 
+      // Fix #5: tampilkan label stres dalam satu baris
       Serial.print(" | STRESS: ");
-      Serial.println(stress);
-      Serial.println("/2 (0: Rendah, 1: Sedang, 2: Tinggi)");
+      Serial.print(stress);
+      if      (stress == 0) Serial.println(" (Rendah)");
+      else if (stress == 1) Serial.println(" (Sedang)");
+      else if (stress == 2) Serial.println(" (Tinggi)");
+      else                  Serial.println(" (Unknown)");
 
       rrCount = 0;
     } else {
