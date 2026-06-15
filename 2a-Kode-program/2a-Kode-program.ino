@@ -45,9 +45,8 @@ void setup() {
   }
 
   // Fix #3: konfigurasi sensor eksplisit untuk sinyal yang lebih bersih
-  // brightness=60(~11.8mA), avg=4, Red+IR, 400sps, pulseWidth=411us, adc=4096
-  particleSensor.setup(60, 4, 2, 400, 411, 4096);
-  particleSensor.setPulseAmplitudeGreen(0);  // Matikan LED hijau
+  // brightness=60(~11.8mA), avg=4, Red+IR+Green, 400sps, pulseWidth=411us, adc=4096
+  particleSensor.setup(60, 4, 3, 400, 411, 4096);
 
   Serial.println("Sensor siap.");
 }
